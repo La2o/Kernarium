@@ -1,0 +1,183 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+name: Andarium IPA
+
+# Builds Andarium with this fork's changes and publishes it for Feather, AltStore and SideStore, with a source that lists
+# every build (.github/fork/update_source.py):
+#
+#   https://github.com/La2o/Kernarium/releases/download/feed/source.json
+#
+# Only the application (Swift, and the little C++ beside it) is compiled here. The runtime frameworks and the Android system
+# are the ones inside the official release this fork is based on (BASE_*): building them takes a prepared Mac and a Linux
+# server. So a change to darwin/, kernel/, android/ or dependencies/ does not reach a build of this workflow, and Andarium's
+# own "Check packaged runtime" build phase stops one whose runtime inputs differ from the official release's.
+#
+# A push to MAIN_LINE publishes a release tagged la2o-<base>-<run>. A push to any other branch only builds and tests.
+# A commit's "Changelog: <plain text>" lines are the build's What's new.
+
+on:
+  push:
+    branches: ['**']
+    paths:
+      - 'Andarium/**'
+      - 'GuestHost/**'
+      - '.github/workflows/andarium-ipa.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: andarium-ipa-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # The official release whose source this fork is on, and whose runtime and Android system go into the IPA.
+  BASE_VERSION: '1.4'
+  BASE_BUILD: '27'
+  BASE_IPA_SHA256: ae05d8d8f17a6c5afa3148ec611a6e625a6dd6acea8bfbb55a814d9e16a8dbd5
+  MAIN_LINE: main
+  # As the official 1.4 (its Info.plist's DTXcode). The project file is in Xcode 27's own format.
+  DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+
+jobs:
+  build:
+    # The only GitHub machine with Xcode 27, and an Apple silicon one: when GitHub is short of those, the job fails after
+    # waiting, without having run a step. Run it again then.
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0        # the runtime check compares with the commit the frameworks were made from
+          filter: blob:none
+
+      - name: Versions
+        id: version
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          # The build number stays the official one: the application reads it as a whole number, and orders its What's new by it.
+          echo "version=$BASE_VERSION.$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
+          df -h . | tail -1
+
+      - name: Official Andarium ${{ env.BASE_VERSION }}
+        run: |
+          set -euo pipefail
+          mkdir -p .build/official
+          curl -fL --retry 3 --retry-delay 5 -o .build/official/Andarium.ipa \
+            "https://github.com/imxieyi/Kernarium/releases/download/andarium-$BASE_VERSION/Andarium-$BASE_VERSION-$BASE_BUILD.ipa"
+          echo "$BASE_IPA_SHA256  .build/official/Andarium.ipa" | shasum -a 256 -c -
+          unzip -q .build/official/Andarium.ipa -d .build/official
+          rm .build/official/Andarium.ipa
+          APP="$PWD/.build/official/Payload/Andarium.app"
+          # where the project looks for the runtime frameworks and the Android system
+          for name in KRuntime_Android_6_18_4K MesaEGL MesaGallium KosmicKrisp UmlArm64Aot; do
+            xcodebuild -create-xcframework -framework "$APP/Frameworks/$name.framework" \
+              -output "$PWD/.build/kernarium-xcframeworks/$name.xcframework"
+            test -d ".build/kernarium-xcframeworks/$name.xcframework/ios-arm64/$name.framework"
+          done
+          cp -Rc "$APP/andarium-system" .build/andarium-system
+
+      - name: Unit tests
+        run: |
+          set -euo pipefail
+          mkdir -p .build/logs
+          for package in GuestHost/Core Andarium/AndariumCore; do
+            log=".build/logs/test-$(basename "$package").log"
+            if ! xcrun swift test --package-path "$package" --scratch-path ".build/swiftpm-$(basename "$package")" > "$log" 2>&1; then
+              grep -nE 'error:|✘|failed' "$log" | head -60 || true
+              tail -20 "$log"
+              exit 1
+            fi
+            echo "$package: $(grep -E 'Test run with|Executed [0-9]+ tests' "$log" | tail -1)"
+          done
+
+      - name: Compile
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p .build/logs
+          if ! xcodebuild -project Andarium/Andarium.xcodeproj -scheme Andarium -configuration Release \
+               -destination 'generic/platform=iOS' -derivedDataPath .build/ios \
+               CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" MARKETING_VERSION="$VERSION" \
+               build > .build/logs/xcodebuild.log 2>&1; then
+            grep -nE 'error:|BUILD FAILED' .build/logs/xcodebuild.log | head -60 || true
+            tail -40 .build/logs/xcodebuild.log
+            exit 1
+          fi
+          grep -E 'check-packaged-runtime:' .build/logs/xcodebuild.log | tail -1
+
+      - name: Assemble the IPA
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          BUILT=.build/ios/Build/Products/Release-iphoneos/Andarium.app
+          OFFICIAL=.build/official/Payload/Andarium.app
+          [ "$(plutil -extract CFBundleShortVersionString raw "$BUILT/Info.plist")" = "$VERSION" ]
+          [ "$(plutil -extract CFBundleVersion raw "$BUILT/Info.plist")" = "$BASE_BUILD" ]
+          # the Android system is the official one, byte for byte, and nothing the official app has is missing
+          diff -r "$OFFICIAL/andarium-system" "$BUILT/andarium-system"
+          list() { (cd "$1" && find . -type f ! -path '*/_CodeSignature/*' ! -name embedded.mobileprovision | LC_ALL=C sort); }
+          diff <(list "$OFFICIAL") <(list "$BUILT") > .build/logs/files.diff || true
+          cat .build/logs/files.diff
+          # (the maker's own feedback address and X profile are left out of a fork's build)
+          if grep -E '^<' .build/logs/files.diff | grep -vE 'XLogo|FollowX|Feedback'; then echo "the official app has files this build lacks"; exit 1; fi
+          # ad hoc: Feather, AltStore and SideStore sign it again with the person's own certificate
+          for fw in "$BUILT"/Frameworks/*.framework; do codesign --force --sign - --timestamp=none "$fw"; done
+          codesign --force --sign - --timestamp=none --entitlements Andarium/Config/Andarium.entitlements "$BUILT"
+          codesign --verify --strict "$BUILT"
+          rm -rf dist && mkdir -p dist/Payload
+          mv "$BUILT" dist/Payload/
+          (cd dist && zip -qry Andarium.ipa Payload && rm -rf Payload)
+          unzip -tq dist/Andarium.ipa
+          DSYM=.build/ios/Build/Products/Release-iphoneos/Andarium.app.dSYM
+          if [ -d "$DSYM" ]; then ditto -c -k --keepParent "$DSYM" dist/Andarium.app.dSYM.zip; fi
+          ls -lh dist
+
+      - name: Release
+        if: github.ref_name == env.MAIN_LINE
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          TAG="la2o-$BASE_VERSION-$GITHUB_RUN_NUMBER"
+          PREV_TAG=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" --jq '[.[] | select(.tag_name | startswith("la2o-"))][0].tag_name // ""')
+          RANGE="-1"
+          if [ -n "$PREV_TAG" ]; then
+            PREV_SHA=$(gh api "repos/$GITHUB_REPOSITORY/commits/$PREV_TAG" --jq .sha)
+            if git merge-base --is-ancestor "$PREV_SHA" HEAD; then RANGE="$PREV_SHA..HEAD"; fi
+          fi
+          WHATS_NEW=$(git log --no-merges --format=%B $RANGE | sed -n 's/^Changelog: *//p' | sed '/^[[:space:]]*$/d' | sed 's/^/- /')
+          [ -n "$WHATS_NEW" ] || WHATS_NEW="- Fixes and improvements."
+          {
+            echo "## What's new"
+            echo "$WHATS_NEW"
+            echo "<!-- end of what's new -->"
+            echo
+            echo "**$VERSION** at \`${GITHUB_SHA::7}\`, on the official Andarium $BASE_VERSION ($BASE_BUILD) by imxieyi: its runtime and its Android system, with the application built from this fork."
+            echo
+            echo "Problems with this build go to this fork's issues, not to imxieyi/Kernarium."
+          } > "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md"
+          ASSETS=(dist/Andarium.ipa)
+          if [ -f dist/Andarium.app.dSYM.zip ]; then ASSETS+=(dist/Andarium.app.dSYM.zip); fi
+          gh release create "$TAG" "${ASSETS[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Andarium $VERSION (La2o fork)" --notes-file "$RUNNER_TEMP/notes.md"
+
+      - name: Source for Feather / AltStore / SideStore
+        if: github.ref_name == env.MAIN_LINE
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/fork/publish_source.sh
+
+      - name: Logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-${{ github.run_number }}
+          path: .build/logs
+          if-no-files-found: ignore
+          retention-days: 7

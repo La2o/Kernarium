@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+name: Andarium source
+
+# Rewrites the source for Feather, AltStore and SideStore when only its script changed, without a build.
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/fork/**'
+      - '.github/workflows/andarium-source.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github
+      - name: Source for Feather / AltStore / SideStore
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # nothing to list before the first build
+          count=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '[.[] | select(.tag_name | startswith("la2o-"))] | length')
+          [ "$count" -gt 0 ] || { echo "no build published yet"; exit 0; }
+          bash .github/fork/publish_source.sh
