@@ -10,7 +10,7 @@ runtime and the Android system are the official release's; only the app itself i
 
 **What is different:** when you leave Andarium during a game, Android's screen goes off before Android is paused. The game is
 told that you left and gets a chance to save, as on a phone. This is part of *Keep media playing*, the default; choose *Pause* in
-Settings, Background for the official behaviour. This is new and has not been tried on many devices.
+Settings, Background for the official behaviour. This is new and has not been tried on an iPhone yet.
 
 **Install:** add this source to Feather, AltStore or SideStore. You need iOS 26 or later and an iPhone 12 or newer.
 
