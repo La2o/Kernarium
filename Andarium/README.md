@@ -485,7 +485,9 @@ wait).
   running screen-off with GPU held via `hold_gpu_when_idle`, background waiters
   frozen via `HeldGPUFreezeSession`, minute write-back, Now Playing + remote
   commands via `MediaBridgeClient` over hostile-guest-bounded ADB stream, and
-  `MediaCushionPlan`; disables Android background audio hardening per boot) or
+  `MediaCushionPlan`; disables Android background audio hardening per boot;
+  with no media to keep, turns Android's screen off before the pause, so that
+  the application in front gets its `onPause`) or
   **Picture in Picture** (`GuestPictureInPicture`, non-mixing audio session,
   dynamic vCPU QoS following audio activity). Both modes close the microphone,
   pause on phone calls (`LiveCallProbe`), and can be disabled for testing with
