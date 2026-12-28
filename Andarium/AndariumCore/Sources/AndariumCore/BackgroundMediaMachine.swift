@@ -1330,7 +1330,7 @@ struct BackgroundMediaMachine {
     }
 
     /// The edge of a guest that runs in front: keep it running behind the
-    /// screen, pause it with its card kept, or pause it. The order of the first
+    /// screen, pause it after its screen went off, or pause it. The order of the first
     /// is: the bound on the hold is armed before anything can
     /// wait, Android's screen goes off before the hold lands (a screen that is
     /// drawing when it does leaves its threads waiting on a GPU that does not
@@ -1379,7 +1379,14 @@ struct BackgroundMediaMachine {
             default:
                 break
             }
-            if refused, media.cardIsKept(at: now) {
+            // An application in front of a lit screen hears that the person
+            // left as it does on a phone: the screen goes off, Android pauses
+            // it, and the guest is suspended after that. A guest that is still
+            // resuming is asked nothing, and a screen does not go off behind a
+            // GPU that is held already.
+            let tellsTheApplication = resuming == 0 && !gpuAlreadyHeld
+                && effectiveRun.allowsMedia && env.displayActive == true
+            if tellsTheApplication || (refused && media.cardIsKept(at: now)) {
                 out.append(.armGPUHold(after: Self.gpuHoldBound))
                 turnScreenOff()
                 out.append(.holdGPUWhenIdle(quiet: Self.gpuIdleQuiet))

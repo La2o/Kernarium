@@ -410,8 +410,8 @@ struct PauseMediaEdgeTests {
     }
 
     @Test func aHoldThatFollowsNoScreenOffIsTakenAtOnce() throws {
-        // The pause modes and a media edge that keeps nothing never turn the
-        // screen off: nothing tears its windows down, and the hold is the
+        // The pause modes, and a media edge that finds the screen off, never
+        // turn it off: nothing tears its windows down, and the hold is the
         // plain one.
         for mode in [BackgroundMode.pause, .pictureInPicture] {
             let rig = try Rig(mode: mode)
@@ -422,6 +422,7 @@ struct PauseMediaEdgeTests {
         }
         let rig = try Rig()
         rig.controller.audioEvent(.outputStarted)
+        rig.media.display = false
         rig.controller.didEnterBackground()
         #expect(rig.media.idleHolds.isEmpty)
         #expect(rig.calls.contains("hold"))
@@ -495,36 +496,72 @@ struct PauseMediaEdgeTests {
         #expect(rig.calls == plainPause)
     }
 
-    @Test func aGameWithNoSessionPauses() throws {
-        #expect(try pauses { $0.controller.audioEvent(.outputStarted) } == plainPause)
+    @Test func aGameWithNoSessionPausesAfterTurningTheScreenOff() throws {
+        #expect(try pauses { $0.controller.audioEvent(.outputStarted) } == screenOffPause)
+    }
+
+    /// The Power key is a toggle: it is pressed only for a display read on.
+    @Test func aScreenThatIsOffOrCannotBeReadIsNotAskedToGoOff() throws {
+        #expect(try pauses { $0.media.display = false } == plainPause)
+        #expect(try pauses { $0.media.readable = false } == plainPause)
+    }
+
+    @Test func aGuestThatStillResumesIsNotAskedToTurnItsScreenOff() throws {
+        let rig = try Rig()
+        rig.controller.didEnterBackground()
+        rig.controller.willEnterForeground()
+        rig.media.display = true
+        rig.clearCalls()
+        rig.controller.didEnterBackground()
+        #expect(rig.calls.contains("hold"))
+        #expect(!rig.calls.contains("power-key"))
+        #expect(!rig.calls.contains("wait-display-off"))
+    }
+
+    /// The return of an application that was told: the screen comes back once
+    /// the guest runs, with one press.
+    @Test func theReturnToAGameTurnsTheScreenOnAgain() throws {
+        let rig = try Rig()
+        rig.controller.didEnterBackground()
+        #expect(rig.media.display == false)
+        rig.clearCalls()
+        rig.controller.willEnterForeground()
+        #expect(rig.calls == ["audio(front)", "release", "resume"])
+        rig.clearCalls()
+        rig.effects.pendingResume?()
+        #expect(rig.calls == ["power-key", "mic(open)"])
+        #expect(rig.media.display == true)
     }
 
     @Test func aCallPauses() throws {
-        #expect(try pauses { $0.play(musicSession(usage: 2)) } == plainPause)
+        #expect(try pauses { $0.play(musicSession(usage: 2)) } == screenOffPause)
     }
 
     @Test func castingPauses() throws {
-        #expect(try pauses { $0.play(musicSession(playbackType: 2)) } == plainPause)
+        #expect(try pauses { $0.play(musicSession(playbackType: 2)) } == screenOffPause)
+    }
+
+    /// The pause of a guest whose screen is lit: the application in front is
+    /// told first, whether or not a card is kept.
+    private let screenOffPause = [
+        "mic(closed)", "arm-hold(1.5)", "power-key", "wait-display-off", "hold-when-idle(0.2)", "audio(paused)",
+        "quiesce(background,wait)",
+    ]
+
+    @Test func aSessionThatSaysPlayingAndWasNeverHeardPauses() throws {
+        #expect(try pauses { $0.controller.mediaSessionDidChange(musicSession()) } == screenOffPause)
     }
 
     /// A session that says it plays with no sound, or with sixty seconds of
     /// silence, has been seen playing: it pauses as media does that stopped,
     /// with its card.
-    private let cardPause = [
-        "mic(closed)", "arm-hold(1.5)", "power-key", "wait-display-off", "hold-when-idle(0.2)", "audio(paused)",
-        "quiesce(background,wait)",
-    ]
-
-    @Test func aSessionThatSaysPlayingAndWasNeverHeardPausesPlain() throws {
-        #expect(try pauses { $0.controller.mediaSessionDidChange(musicSession()) } == plainPause)
-    }
 
     @Test func aSessionStuckPlayingAfterItWasHeardPausesWithItsCard() throws {
         #expect(try pauses {
             $0.play()
             $0.controller.audioEvent(.outputStopped)
             $0.timers.now += 4
-        } == cardPause)
+        } == screenOffPause)
     }
 
     @Test func aLongTrackPausedAfterFifteenMinutesKeepsItsCardAtTheEdge() throws {
@@ -534,7 +571,7 @@ struct PauseMediaEdgeTests {
             $0.controller.mediaSessionDidChange(musicSession(state: 2))
             $0.controller.audioEvent(.outputStopped)
             $0.timers.now += 30
-        } == cardPause)
+        } == screenOffPause)
     }
 
     @Test func mediaThatStoppedTwentyMinutesAgoHasNoCardAndWakesNothing() throws {
@@ -544,14 +581,14 @@ struct PauseMediaEdgeTests {
         rig.timers.now += 1_200
         // The guest still says PLAYING: stuck, not playing.
         rig.controller.didEnterBackground()
-        #expect(rig.calls == plainPause)
+        #expect(rig.calls == screenOffPause)
         rig.clearCalls()
         rig.controller.remoteCommand(.play)
         #expect(rig.calls.isEmpty)
     }
 
     @Test func aStreamSilentForSixtySecondsPausesWithItsCard() throws {
-        #expect(try pauses { $0.play(); $0.controller.audioEvent(.silence) } == cardPause)
+        #expect(try pauses { $0.play(); $0.controller.audioEvent(.silence) } == screenOffPause)
     }
 
     @Test func aRunThatIsNotNormalPauses() throws {
@@ -605,7 +642,7 @@ struct PauseMediaEdgeTests {
         #expect(rig.clock.isPaused)
     }
 
-    @Test func aCardOlderThanTenMinutesIsPlainPause() throws {
+    @Test func aCardOlderThanTenMinutesPausesAsAGameDoes() throws {
         let rig = try Rig()
         rig.play()
         rig.controller.mediaSessionDidChange(musicSession(state: 2))
@@ -613,14 +650,17 @@ struct PauseMediaEdgeTests {
         rig.timers.now += 601
         rig.clearCalls()
         rig.controller.didEnterBackground()
-        #expect(rig.calls == plainPause)
+        #expect(rig.calls == screenOffPause)
     }
 
     @Test func aPausedSessionThatNeverPlayedHasNoCardToKeep() throws {
         let rig = try Rig()
         rig.controller.mediaSessionDidChange(musicSession(state: 2))
         rig.controller.didEnterBackground()
-        #expect(rig.calls == plainPause)
+        #expect(rig.calls == screenOffPause)
+        rig.clearCalls()
+        rig.controller.remoteCommand(.play)
+        #expect(rig.calls.isEmpty)
     }
 
     // MARK: The return
@@ -2852,9 +2892,10 @@ struct PauseMediaSequenceTests {
     }
 
     @Test func aGuestThatStartsAfterTheApplicationLeftIsPausedAtOnce() throws {
-        // D6.
+        // D6. A guest that has just started has not booted, and is asked nothing.
         let rig = try Rig()
         rig.controller.guestDidEnd()
+        rig.settings.run = MediaRunConditions(booted: false)
         rig.controller.didEnterBackground()
         rig.clearCalls()
         rig.controller.guestDidStart()
