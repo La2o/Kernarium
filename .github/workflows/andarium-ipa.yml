@@ -56,11 +56,15 @@ jobs:
         run: |
           set -euo pipefail
           xcodebuild -version
+          # A fork has none of the official release tags, and a unit test asks for them.
+          git fetch --quiet --filter=blob:none https://github.com/imxieyi/Kernarium.git 'refs/tags/andarium-*:refs/tags/andarium-*'
+          git tag --list 'andarium-*' | xargs
           # The build number stays the official one: the application reads it as a whole number, and orders its What's new by it.
           echo "version=$BASE_VERSION.$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
           df -h . | tail -1
 
       - name: Official Andarium ${{ env.BASE_VERSION }}
+        id: official
         run: |
           set -euo pipefail
           mkdir -p .build/official
@@ -82,17 +86,23 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p .build/logs
+          failed=
           for package in GuestHost/Core Andarium/AndariumCore; do
             log=".build/logs/test-$(basename "$package").log"
             if ! xcrun swift test --package-path "$package" --scratch-path ".build/swiftpm-$(basename "$package")" > "$log" 2>&1; then
               grep -nE 'error:|✘|failed' "$log" | head -60 || true
               tail -20 "$log"
-              exit 1
+              failed="$failed $package"
             fi
             echo "$package: $(grep -E 'Test run with|Executed [0-9]+ tests' "$log" | tail -1)"
           done
+          [ -z "$failed" ] || { echo "unit tests failed:$failed"; exit 1; }
 
+      # A Mac is hard to get: a run shows whether the application compiles even when a unit test failed. The two
+      # steps that publish run only when everything before them passed.
       - name: Compile
+        id: compile
+        if: ${{ !cancelled() && steps.official.outcome == 'success' }}
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
@@ -109,6 +119,7 @@ jobs:
           grep -E 'check-packaged-runtime:' .build/logs/xcodebuild.log | tail -1
 
       - name: Assemble the IPA
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
@@ -137,7 +148,7 @@ jobs:
           ls -lh dist
 
       - name: Release
-        if: github.ref_name == env.MAIN_LINE
+        if: ${{ success() && github.ref_name == env.MAIN_LINE }}
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
@@ -168,7 +179,7 @@ jobs:
             --title "Andarium $VERSION (La2o fork)" --notes-file "$RUNNER_TEMP/notes.md"
 
       - name: Source for Feather / AltStore / SideStore
-        if: github.ref_name == env.MAIN_LINE
+        if: ${{ success() && github.ref_name == env.MAIN_LINE }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash .github/fork/publish_source.sh
