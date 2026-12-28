@@ -1,0 +1,66 @@
+name: Retry of failed unit tests (Linux)
+on:
+  push:
+    branches: [scratch-retry]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      SWIFT: swift
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github
+      - run: |
+          set -euo pipefail
+          swift --version 2>&1 | head -2
+          mkdir -p Demo/Sources/Demo Demo/Tests/DemoTests logs
+          echo 'public let one = 1' > Demo/Sources/Demo/Demo.swift
+          cat > Demo/Package.swift <<'EOF'
+          // swift-tools-version: 6.0
+          import PackageDescription
+          let package = Package(name: "Demo", targets: [.target(name: "Demo"), .testTarget(name: "DemoTests", dependencies: ["Demo"])])
+          EOF
+          cat > Demo/Tests/DemoTests/DemoTests.swift <<'EOF'
+          import Foundation
+          import Testing
+          func secondTime(_ name: String) -> Bool {
+              let marker = "/tmp/demo-\(name)"
+              return !FileManager.default.createFile(atPath: marker, contents: nil, attributes: nil) || seen(name)
+          }
+          func seen(_ name: String) -> Bool {
+              let file = "/tmp/demo-count-\(name)"
+              let before = FileManager.default.fileExists(atPath: file)
+              _ = FileManager.default.createFile(atPath: file, contents: nil, attributes: nil)
+              return before
+          }
+          func on(_ name: String) -> Bool { ProcessInfo.processInfo.environment[name] != nil }
+          struct SlowTests {
+              @Test func missesOnce() { #expect(!on("FLAKY") || secondTime("a")) }
+              @Test(arguments: [1, 2]) func missesOncePerNumber(number: Int) { #expect(!on("FLAKY") || secondTime("b\(number)")) }
+              @Test func missesOnceToo() { #expect(true) }
+          }
+          struct OtherTests {
+              @Test func alwaysFine() { #expect(true) }
+              @Test func isBroken() { #expect(!on("BROKEN")) }
+              @Test func crashes() { if on("CRASH") { fatalError("crash") } }
+              @Test func leftOut() { #expect(Bool(false)) }
+          }
+          EOF
+          wrong=0
+          t() { # what, wanted exit code
+            rm -f /tmp/demo-*; c=0; bash .github/fork/unit_tests.sh Demo logs leftOut > out 2>&1 || c=$?
+            [ $c = "$2" ] && r=ok || { r=WRONG; wrong=1; }
+            echo "=== $r: $1 (exit $c)"; tail -3 out | cut -c1-250
+          }
+          t "all pass" 0
+          FLAKY=1 t "two miss the first time" 0
+          FLAKY=1 BROKEN=1 t "one is really broken" 1
+          CRASH=1 t "a crash" 1
+          grep -hE "^✔ Test [a-zA-Z]+\(" logs/test-Demo-again.log | sort || true
+          echo 'let x: Int = "no"' >> Demo/Sources/Demo/Demo.swift
+          t "a compile error" 1
+          exit $wrong
