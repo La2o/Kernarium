@@ -84,22 +84,12 @@ jobs:
 
       - name: Unit tests
         run: |
-          set -euo pipefail
           mkdir -p .build/logs
           # Left out: a test of Send feedback, which this fork's builds do not contain. It asks macOS for the type of an
-          # .apk file, and GitHub's Mac gives another answer than the test expects:
-          echo 'import UniformTypeIdentifiers; print("apk here:", UTType(filenameExtension: "apk") as Any, UTType(filenameExtension: "apk")?.preferredMIMEType as Any)' > .build/apk.swift
-          xcrun swift .build/apk.swift || true
-          SKIP=aNameInChineseOrJapaneseReachesTheMailAsWritten
+          # .apk file, and GitHub's Mac knows none.
           failed=
           for package in GuestHost/Core Andarium/AndariumCore; do
-            log=".build/logs/test-$(basename "$package").log"
-            if ! xcrun swift test --skip "$SKIP" --package-path "$package" --scratch-path ".build/swiftpm-$(basename "$package")" > "$log" 2>&1; then
-              grep -nE 'error:|✘|failed' "$log" | head -60 || true
-              tail -20 "$log"
-              failed="$failed $package"
-            fi
-            echo "$package: $(grep -E 'Test run with|Executed [0-9]+ tests' "$log" | tail -1)"
+            bash .github/fork/unit_tests.sh "$package" .build/logs aNameInChineseOrJapaneseReachesTheMailAsWritten || failed="$failed $package"
           done
           [ -z "$failed" ] || { echo "unit tests failed:$failed"; exit 1; }
 
