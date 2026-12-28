@@ -33,7 +33,7 @@ run --no-parallel --filter "[./]($(paste -sd '|' - <<< "$names"))\\(" > "$again"
   grep -nE 'error:|✘|failed' "$again" | head -60
   stop "failed again"
 }
-ran=$(sed -nE 's/^✔ Test run with ([0-9]+) tests? .*/\1/p' "$again" | tail -1)
+ran=$(sed -nE 's/^[^ ]+ Test run with ([0-9]+) tests? .* passed after .*/\1/p' "$again" | tail -1)
 [ "${ran:-0}" -ge "$count" ] || stop "only ${ran:-0} of the $count tests ran again"
 echo "$package: $(grep 'Test run with' "$log" | tail -1)"
 echo "$package: the $count that failed passed by themselves: $(grep 'Test run with' "$again" | tail -1)"

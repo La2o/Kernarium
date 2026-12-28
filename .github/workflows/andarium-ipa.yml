@@ -114,6 +114,7 @@ jobs:
           grep -E 'check-packaged-runtime:' .build/logs/xcodebuild.log | tail -1
 
       - name: Assemble the IPA
+        id: assemble
         if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -125,7 +126,11 @@ jobs:
           [ "$(plutil -extract CFBundleVersion raw "$BUILT/Info.plist")" = "$BASE_BUILD" ]
           # the Android system is the official one, byte for byte, and nothing the official app has is missing
           diff -r "$OFFICIAL/andarium-system" "$BUILT/andarium-system"
-          list() { (cd "$1" && find . -type f ! -path '*/_CodeSignature/*' ! -name embedded.mobileprovision | LC_ALL=C sort); }
+          # (Xcode puts the Siri phrases in a random order each time, and names a file of every language after the result)
+          list() {
+            (cd "$1" && find . -type f ! -path '*/_CodeSignature/*' ! -name embedded.mobileprovision |
+              sed -E 's#(/nlu\.appintents/)[0-9a-f]{32}(\.version)$#\1HASH\2#' | LC_ALL=C sort)
+          }
           diff <(list "$OFFICIAL") <(list "$BUILT") > .build/logs/files.diff || true
           cat .build/logs/files.diff
           # (the maker's own feedback address and X profile are left out of a fork's build)
@@ -178,6 +183,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash .github/fork/publish_source.sh
+
+      # A Mac is hard to get: when only the publishing failed, the IPA can still be published by hand.
+      - name: Keep an IPA that could not be published
+        if: ${{ failure() && steps.assemble.outcome == 'success' && github.ref_name == env.MAIN_LINE }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: unpublished-${{ github.run_number }}
+          path: dist
+          compression-level: 0
+          retention-days: 3
 
       - name: Logs
         if: always()
