@@ -3,6 +3,29 @@ Kernarium
 
 Run a real Linux kernel natively on iOS, through the magic of [User-mode Linux](https://en.wikipedia.org/wiki/User-mode_Linux).
 
+## This fork
+
+This is **[Kernarium by imxieyi](https://github.com/imxieyi/Kernarium)** with a few changes to Andarium, its Android app. The
+runtime and the Android system are the official release's; only the app itself is built here. It is not an official version.
+
+**What is different:** when you leave Andarium during a game, Android's screen goes off before Android is paused. The game is
+told that you left and gets a chance to save, as on a phone. This is part of *Keep media playing*, the default; choose *Pause* in
+Settings, Background for the official behaviour. This is new and has not been tried on many devices.
+
+**Install:** add this source to Feather, AltStore or SideStore. You need iOS 26 or later and an iPhone 12 or newer.
+
+```
+https://github.com/La2o/Kernarium/releases/download/feed/source.json
+```
+
+It has the same app identifier as the official Andarium. The source and the [releases](https://github.com/La2o/Kernarium/releases)
+keep every build, so you can go back to an older one.
+
+**Google Play Games:** Google's services are not included. You can install [microG](https://github.com/microg/GmsCore/releases)
+yourself, with *Install APK…* in Andarium's settings.
+
+**Problems with this version** go to [this fork's issues](https://github.com/La2o/Kernarium/issues), not to the original project.
+
 ## Apps
 
 ### Andarium
